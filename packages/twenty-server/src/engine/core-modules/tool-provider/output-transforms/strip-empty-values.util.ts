@@ -21,6 +21,12 @@ export const stripEmptyValues = (value: unknown): unknown => {
     const result: Record<string, unknown> = {};
 
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      // Group dimensions are positional and correspond to dimensionLabels.
+      if (key === 'dimensions' && Array.isArray(val) && 'value' in value) {
+        result[key] = val;
+        continue;
+      }
+
       const stripped = stripEmptyValues(val);
 
       if (stripped !== undefined) {

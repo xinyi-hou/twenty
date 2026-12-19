@@ -1,6 +1,41 @@
 import { stripEmptyValues } from 'src/engine/core-modules/tool-provider/output-transforms/strip-empty-values.util';
 
 describe('stripEmptyValues', () => {
+  it('keeps origin and destination groups distinct when one city is missing', () => {
+    const output = {
+      result: {
+        dimensionLabels: ['originCity', 'destinationCity'],
+        groups: [
+          { dimensions: [null, '上海'], value: 2 },
+          { dimensions: ['上海', null], value: 2 },
+        ],
+        groupCount: 2,
+      },
+    };
+
+    expect(stripEmptyValues(output)).toStrictEqual(output);
+  });
+
+  it('keeps the unassigned bucket for a single grouping field', () => {
+    const group = { dimensions: [null], value: 3 };
+
+    expect(stripEmptyValues(group)).toStrictEqual(group);
+  });
+
+  it('keeps positional dimensions aligned with the group labels', () => {
+    const groups = [
+      { dimensions: [null, 'OPEN'], value: 3 },
+      { dimensions: ['CLOSED', null], value: 1 },
+      { dimensions: [null, null], value: 0 },
+      { dimensions: ['', 'UNKNOWN'], value: 2 },
+    ];
+
+    expect(stripEmptyValues({ groups, tags: [null, 'A'] })).toEqual({
+      groups,
+      tags: ['A'],
+    });
+  });
+
   it('should remove null values', () => {
     expect(stripEmptyValues({ a: 1, b: null })).toEqual({ a: 1 });
   });
