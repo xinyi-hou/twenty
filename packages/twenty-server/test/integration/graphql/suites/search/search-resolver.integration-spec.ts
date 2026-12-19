@@ -26,6 +26,7 @@ import {
 import { createManyOperation } from 'test/integration/graphql/utils/create-many-operation.util';
 import { search } from 'test/integration/graphql/utils/search.util';
 import { deleteAllRecords } from 'test/integration/utils/delete-all-records';
+import { deleteRecordsByIds } from 'test/integration/utils/delete-records-by-ids';
 import { waitForAllJobsToFinish } from 'test/integration/utils/wait-for-all-jobs-to-finish.util';
 import {
   eachTestingContextFilter,
@@ -1321,6 +1322,44 @@ describe('SearchResolver', () => {
       );
     },
   );
+
+  it('paginates every CJK substring hit using the returned endCursor', async () => {
+    const { data } = await createManyOperation({
+      objectMetadataSingularName: 'person',
+      objectMetadataPluralName: 'people',
+      data: Array.from({ length: 13 }, (_, index) => ({
+        name: { firstName: `客户张伟编号${index + 1}` },
+      })),
+    });
+    const ids = data.createdRecords.map(({ id }) => id).sort();
+    const limit = 2;
+
+    try {
+      expect(ids).toHaveLength(13);
+
+      let after: string | undefined;
+
+      for (let offset = 0; offset < ids.length; offset += limit) {
+        const response = await search({
+          searchInput: '张伟',
+          includedObjectNameSingulars: ['person'],
+          limit,
+          after,
+          expectToFail: false,
+        });
+        const { edges, pageInfo } = response.data.search;
+
+        expect(
+          edges.map((edge: SearchResultEdgeDTO) => edge.node.recordId),
+        ).toEqual(ids.slice(offset, offset + limit));
+        expect(pageInfo.hasNextPage).toBe(offset + limit < ids.length);
+        expect(pageInfo.endCursor).toBe(edges[edges.length - 1].cursor);
+        after = pageInfo.endCursor ?? undefined;
+      }
+    } finally {
+      await deleteRecordsByIds('person', ids);
+    }
+  });
 
   it('should return cursor for each search edge', async () => {
     const response = await search({

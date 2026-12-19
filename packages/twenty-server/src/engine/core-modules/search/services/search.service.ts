@@ -284,7 +284,7 @@ export class SearchService {
     filter: ObjectRecordFilterInput;
     after?: string;
   }) {
-    const tsvectorResults = await this.buildSearchQueryAndGetRecords({
+    const searchArgs = {
       entityManager,
       flatObjectMetadata,
       flatFieldMetadataMaps,
@@ -293,27 +293,74 @@ export class SearchService {
       searchTermsOr,
       limit,
       filter,
+    };
+    const tsvectorResults = await this.buildSearchQueryAndGetRecords({
+      ...searchArgs,
       after,
     });
 
-    if (
-      tsvectorResults.length > 0 ||
-      !hasCjkCharacters(searchInput) ||
-      isDefined(after)
-    ) {
+    if (tsvectorResults.length > 0 || !hasCjkCharacters(searchInput)) {
       return tsvectorResults;
     }
 
-    const fallbackResults = await this.buildIlikeFallbackQuery({
+    let cursorCondition: Brackets | undefined;
+
+    if (isNonEmptyString(after)) {
+      const cursor = decodeSearchCursorOrThrow(after);
+      const rank = getSearchObjectRank(flatObjectMetadata);
+      const previous =
+        searchObjectRankByNameSingular.get(cursor.lastObjectNameSingular) ??
+        OTHER_STANDARD_OBJECT_SEARCH_RANK;
+
+      if (rank.groupRank > previous.groupRank) {
+        return [];
+      }
+
+      const isCursorObject =
+        cursor.lastObjectNameSingular === flatObjectMetadata.nameSingular;
+      const isZeroRankCursor =
+        cursor.lastRanks.tsRankCD === 0 && cursor.lastRanks.tsRank === 0;
+
+      // An exhausted ranked result set must not restart as substring hits.
+      if (isCursorObject && !isZeroRankCursor) {
+        return [];
+      }
+
+      if (!isCursorObject && rank.groupRank === previous.groupRank) {
+        // The cursor may have filtered out all full-text hits of a peer object.
+        const firstHits = await this.buildSearchQueryAndGetRecords({
+          ...searchArgs,
+          limit: 1,
+        });
+
+        if (firstHits.length > 0) {
+          return [];
+        }
+      }
+
+      // Substring matches have zero rank and use the usual tie-breakers.
+      if (rank.groupRank === previous.groupRank && isZeroRankCursor) {
+        cursorCondition = this.computeCursorWhereCondition({
+          cursor,
+          objectNameSingular: flatObjectMetadata.nameSingular,
+          objectPriorityRank: rank.priorityRank,
+          cursorObjectPriorityRank: previous.priorityRank,
+          isRanked: false,
+          tsRankExpr: '0',
+          tsRankCDExpr: '0',
+        });
+      }
+    }
+
+    return this.buildIlikeFallbackQuery({
       entityManager,
       flatObjectMetadata,
       flatFieldMetadataMaps,
       searchInput,
       limit: limit + 1,
       filter,
+      cursorCondition,
     });
-
-    return [...tsvectorResults, ...fallbackResults];
   }
 
   async buildSearchQueryAndGetRecords<Entity extends ObjectLiteral>({
@@ -476,6 +523,7 @@ export class SearchService {
     searchInput,
     limit,
     filter,
+    cursorCondition,
   }: {
     entityManager: WorkspaceRepository<Entity>;
     flatObjectMetadata: FlatObjectMetadata;
@@ -483,6 +531,7 @@ export class SearchService {
     searchInput: string;
     limit: number;
     filter: ObjectRecordFilterInput;
+    cursorCondition?: Brackets;
   }) {
     const timeoutMs = this.twentyConfigService.get(
       'SEARCH_ILIKE_FALLBACK_TIMEOUT_MS',
@@ -564,6 +613,10 @@ export class SearchService {
               { [paramName]: `%${escapeForIlike(word)}%` },
             );
           });
+
+          if (cursorCondition) {
+            queryBuilder.andWhere(cursorCondition);
+          }
 
           const rawResults = await queryBuilder
             .orderBy(`"${flatObjectMetadata.nameSingular}"."id"`, 'ASC')
